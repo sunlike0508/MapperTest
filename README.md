@@ -304,6 +304,300 @@ GET http://localhost:8080/api/mapping/demo
 
 ---
 
+## 🆚 MapStruct vs ObjectMapper 비교
+
+### 근본적 차이점
+
+| 구분 | MapStruct | ObjectMapper |
+|------|-----------|--------------|
+| **용도** | 객체 간 매핑 (Java Object ↔ Java Object) | JSON 직렬화/역직렬화 (Java Object ↔ JSON String) |
+| **처리 시점** | 컴파일 타임 | 런타임 |
+| **성능** | 매우 빠름 (코드 생성) | 상대적으로 느림 (리플렉션) |
+| **타입 안전성** | 컴파일 시 검증 | 런타임 시 검증 |
+| **메모리 사용** | 적음 | 많음 (메타데이터 캐싱) |
+
+### 사용 시나리오 비교
+
+```java
+// ❌ 잘못된 사용 - MapStruct로 JSON 처리 시도
+@Mapper
+public interface WrongMapper {
+    Member fromJson(String json);  // 불가능! MapStruct는 JSON을 다루지 않음
+}
+
+// ✅ 올바른 사용 1 - ObjectMapper로 JSON 처리
+String json = """
+    {
+        "name": "홍길동",
+        "email": "hong@example.com",
+        "age": 30
+    }
+    """;
+Member member = objectMapper.readValue(json, Member.class);
+
+// ✅ 올바른 사용 2 - MapStruct로 객체 간 매핑
+MemberResponse response = memberMapper.toResponse(member);
+```
+
+---
+
+## 🤔 JSON → 객체 변환에 ObjectMapper를 사용하는 이유
+
+### 1. JSON은 문자열 데이터
+```java
+// JSON은 단순한 문자열
+String jsonString = """
+    {
+        "name": "홍길동",
+        "age": 30,
+        "email": "hong@example.com"
+    }
+    """;
+
+// Java 객체는 타입이 있는 구조체
+public class Member {
+    private String name;
+    private Integer age;
+    private String email;
+}
+```
+
+### 2. MapStruct의 한계
+```java
+@Mapper
+public interface MemberMapper {
+    // ✅ 가능: 타입이 명확한 객체 간 매핑
+    MemberResponse toResponse(Member member);
+    
+    // ❌ 불가능: String은 구조를 알 수 없음
+    Member fromJsonString(String json);  // 컴파일 에러!
+    
+    // ❌ 불가능: JSON의 구조는 런타임에만 알 수 있음
+    Member parseJson(String json);
+}
+```
+
+### 3. ObjectMapper가 필요한 이유
+
+#### 동적 파싱이 필요
+```java
+// 런타임에 JSON 구조 분석
+public Member parseJsonToMember(String json) {
+    JsonNode node = objectMapper.readTree(json);
+    
+    // JSON 구조를 동적으로 탐색
+    String name = node.get("name").asText();
+    Integer age = node.get("age").asInt();
+    String email = node.get("email").asText();
+    
+    return new Member(name, email, age);
+}
+```
+
+#### 타입 정보 추론
+```java
+// ObjectMapper는 리플렉션으로 타입 정보를 분석
+Member member = objectMapper.readValue(json, Member.class);
+                                            // ↑ 런타임에 Member.class 정보로 매핑
+```
+
+### 4. 실제 처리 과정 비교
+
+```java
+// ObjectMapper 처리 과정 (런타임)
+String json = """{"name":"홍길동","age":30}""";
+
+// 1. JSON 문자열 파싱 → JsonNode 트리 구조
+// 2. 대상 클래스(Member.class) 리플렉션 분석
+// 3. 필드/setter 메서드 매핑
+// 4. 타입 변환 (String "30" → Integer 30)
+Member member = objectMapper.readValue(json, Member.class);
+
+// MapStruct 처리 과정 (컴파일 타임)
+// 컴파일러가 이미 생성한 코드 실행 (런타임 분석 없음)
+MemberResponse response = memberMapper.toResponse(member);
+```
+
+---
+
+## ⚙️ 컴파일 타임 vs 런타임 & 리플렉션 개념
+
+### 컴파일 타임 (Compile Time)
+
+#### 정의
+- 소스코드가 바이트코드(.class)로 변환되는 시점
+- 코드 작성 후 `javac` 또는 `gradle build` 실행하는 순간
+
+#### 특징
+```java
+// 컴파일 타임에 이미 모든 것이 결정됨
+public class CompileTimeExample {
+    // 1. 타입 검증
+    String name = "홍길동";  // ✅ String 타입 확인
+    String name = 123;      // ❌ 컴파일 에러
+    
+    // 2. 메서드 존재 여부 검증
+    member.getName();       // ✅ getName() 메서드 존재 확인
+    member.getAge2();       // ❌ 컴파일 에러 (메서드 없음)
+}
+```
+
+#### MapStruct의 컴파일 타임 코드 생성
+```java
+// 개발자가 작성한 인터페이스
+@Mapper(componentModel = "spring")
+public interface MemberMapper {
+    MemberResponse toResponse(Member member);
+}
+
+// 컴파일 시점에 MapStruct가 자동 생성하는 구현체
+@Component
+public class MemberMapperImpl implements MemberMapper {
+    @Override
+    public MemberResponse toResponse(Member member) {
+        if (member == null) return null;
+        
+        MemberResponse response = new MemberResponse();
+        response.setId(member.getId());           // ← 컴파일 시점에 생성된 코드
+        response.setName(member.getName());       // ← 런타임 분석 없음
+        response.setEmail(member.getEmail());     // ← 빠른 실행
+        response.setAge(member.getAge());
+        return response;
+    }
+}
+```
+
+### 런타임 (Runtime)
+
+#### 정의
+- 컴파일된 프로그램이 실제로 실행되는 시점
+- JVM이 .class 파일을 로드하고 실행하는 순간
+
+#### 특징
+```java
+// 런타임에 동적으로 결정되는 것들
+public class RuntimeExample {
+    public void dynamicProcessing() {
+        // 1. 사용자 입력 (런타임에 결정)
+        Scanner scanner = new Scanner(System.in);
+        String userInput = scanner.nextLine();  // 실행 시점에 값 결정
+        
+        // 2. 네트워크 응답 (런타임에 결정)
+        String apiResponse = callExternalApi();  // 응답 내용 미리 알 수 없음
+        
+        // 3. 파일 내용 (런타임에 결정)
+        String fileContent = readFile("config.json");  // 파일 내용 동적
+    }
+}
+```
+
+### 리플렉션 (Reflection)
+
+#### 정의
+런타임에 클래스의 정보(메서드, 필드, 생성자 등)를 분석하고 조작하는 기능
+
+#### ObjectMapper의 리플렉션 사용 예시
+```java
+// ObjectMapper 내부에서 일어나는 리플렉션 과정
+public Member deserializeJson(String json) throws Exception {
+    // 1. 클래스 정보 분석 (런타임)
+    Class<?> memberClass = Member.class;
+    Field[] fields = memberClass.getDeclaredFields();  // 리플렉션으로 필드 정보 획득
+    
+    // 2. JSON 파싱
+    JsonNode jsonNode = parseJson(json);
+    
+    // 3. 객체 생성 (리플렉션)
+    Constructor<?> constructor = memberClass.getConstructor();
+    Object memberInstance = constructor.newInstance();  // 리플렉션으로 객체 생성
+    
+    // 4. 필드별 값 할당 (리플렉션)
+    for (Field field : fields) {
+        field.setAccessible(true);  // private 필드 접근 가능하게
+        
+        String fieldName = field.getName();
+        Object jsonValue = jsonNode.get(fieldName).asText();
+        
+        // 타입 변환 후 할당 (리플렉션)
+        field.set(memberInstance, convertType(jsonValue, field.getType()));
+    }
+    
+    return (Member) memberInstance;
+}
+```
+
+### 성능 영향 비교
+
+```java
+// 성능 테스트 예시
+@Component
+public class PerformanceTest {
+    
+    private final MemberMapper memberMapper;
+    private final ObjectMapper objectMapper;
+    
+    public void performanceComparison() {
+        Member member = new Member("홍길동", "hong@example.com", 30);
+        String json = """{"name":"홍길동","email":"hong@example.com","age":30}""";
+        
+        // MapStruct (컴파일 타임 생성 코드) - 매우 빠름
+        long start1 = System.nanoTime();
+        for (int i = 0; i < 100000; i++) {
+            MemberResponse response = memberMapper.toResponse(member);  // 단순 메서드 호출
+        }
+        long mapStructTime = System.nanoTime() - start1;
+        
+        // ObjectMapper (런타임 리플렉션) - 상대적으로 느림
+        long start2 = System.nanoTime();
+        for (int i = 0; i < 100000; i++) {
+            try {
+                Member parsedMember = objectMapper.readValue(json, Member.class);  // 리플렉션 + 파싱
+            } catch (Exception e) {}
+        }
+        long objectMapperTime = System.nanoTime() - start2;
+        
+        System.out.println("MapStruct: " + mapStructTime + " ns");
+        System.out.println("ObjectMapper: " + objectMapperTime + " ns");
+        // 결과: MapStruct가 보통 5-10배 빠름
+    }
+}
+```
+
+### 실무에서의 선택 기준
+
+```java
+@RestController
+public class ApiController {
+    
+    private final ObjectMapper objectMapper;
+    private final MemberMapper memberMapper;
+    
+    @PostMapping("/members")
+    public ResponseEntity<MemberResponse> createMember(
+            @RequestBody String jsonRequest  // ← HTTP Body는 문자열
+    ) throws JsonProcessingException {
+        
+        // 1단계: JSON → DTO (ObjectMapper 필수)
+        // 이유: HTTP 요청은 문자열이므로 파싱 필요
+        MemberCreateRequest request = objectMapper.readValue(jsonRequest, MemberCreateRequest.class);
+        
+        // 2단계: DTO → Entity (MapStruct 사용)
+        // 이유: 둘 다 Java 객체이므로 MapStruct가 효율적
+        Member member = memberMapper.toEntity(request);
+        
+        // 3단계: 비즈니스 로직 처리
+        Member savedMember = memberService.save(member);
+        
+        // 4단계: Entity → Response DTO (MapStruct 사용)
+        // 이유: 둘 다 Java 객체이므로 MapStruct가 효율적
+        MemberResponse response = memberMapper.toResponse(savedMember);
+        
+        return ResponseEntity.ok(response);
+        // 5단계: Response DTO → JSON (Spring이 ObjectMapper로 자동 처리)
+    }
+}
+```
+
 ## 📚 추가 학습 자료
 
 ### Jackson ObjectMapper
